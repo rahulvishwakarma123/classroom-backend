@@ -1,71 +1,98 @@
 import { Request, Response, NextFunction } from "express";
 import { aj } from "../config/arcjet.js";
 import { ArcjetNodeRequest, slidingWindow } from "@arcjet/node";
+import { fromNodeHeaders } from "better-auth/node";
 import { auth } from "../lib/auth.js";
 
 type RateLimitRole = "admin" | "teacher" | "student" | "guest";
+
+const ROLE_LIMITS: Record<
+  RateLimitRole,
+  { limit: number; message: string; retryAfter: number }
+> = {
+  admin: {
+    limit: 120,
+    message: "Admin request limit exceeded (120 per minute). Slow down.",
+    retryAfter: 30,
+  },
+  teacher: {
+    limit: 60,
+    message: "Teacher request limit exceeded (60 per minute). Please wait.",
+    retryAfter: 45,
+  },
+  student: {
+    limit: 60,
+    message: "Student request limit exceeded (60 per minute). Please wait.",
+    retryAfter: 60,
+  },
+  guest: {
+    limit: 30,
+    message:
+      "Guest request limit exceeded (30 per minute). Please sign up for greater limits.",
+    retryAfter: 60,
+  },
+};
+
+const roleClients = {
+  admin: aj.withRule(
+    slidingWindow({
+      mode: "LIVE",
+      interval: "1m",
+      max: ROLE_LIMITS.admin.limit,
+    }),
+  ),
+  teacher: aj.withRule(
+    slidingWindow({
+      mode: "LIVE",
+      interval: "1m",
+      max: ROLE_LIMITS.teacher.limit,
+    }),
+  ),
+  student: aj.withRule(
+    slidingWindow({
+      mode: "LIVE",
+      interval: "1m",
+      max: ROLE_LIMITS.student.limit,
+    }),
+  ),
+  guest: aj.withRule(
+    slidingWindow({
+      mode: "LIVE",
+      interval: "1m",
+      max: ROLE_LIMITS.guest.limit,
+    }),
+  ),
+};
 
 const securityMiddleware = async (
   req: Request,
   res: Response,
   next: NextFunction,
 ) => {
-  if (process.env.NODE_ENV === "test") return next();
+  if (process.env.NODE_ENV === "test" || req.method === "OPTIONS") {
+    return next();
+  }
 
   try {
-    // Verify session to get user role
+    // Verify session using Web Headers so cookies are read properly
     let role: RateLimitRole = "guest";
 
     try {
       const session = await auth.api.getSession({
-        headers: req.headers,
+        headers: fromNodeHeaders(req.headers),
       });
 
-      if (session && session.user) {
-        role = (session.user.role as RateLimitRole) || "guest";
+      const sessionRole = session?.user?.role as RateLimitRole | undefined;
+      if (sessionRole && sessionRole in ROLE_LIMITS) {
+        role = sessionRole;
       }
     } catch (error) {
       // If session verification fails, treat as guest
       console.log("Session verification failed, treating as guest:", error);
     }
 
-    let limit: number;
-    let message: string;
-    let retryAfter: number;
-
-    switch (role) {
-      case "admin":
-        limit = 20;
-        message = "Admin request limit exceeded (20 per minute). Slow down.";
-        retryAfter = 30; // 30 seconds for admins
-        break;
-      case "teacher":
-        limit = 10;
-        message =
-          "Teacher request limit exceeded (10 per minute). Please wait.";
-        retryAfter = 45; // 45 seconds for teachers
-        break;
-      case "student":
-        limit = 10;
-        message =
-          "Student request limit exceeded (10 per minute). Please wait.";
-        retryAfter = 60; // 60 seconds for students
-        break;
-      default:
-        limit = 5;
-        message =
-          "Guest request limit exceeded (5 per minute). Please sign up for greater limits.";
-        retryAfter = 90; // 90 seconds for guests
-        break;
-    }
-
-    const client = aj.withRule(
-      slidingWindow({
-        mode: "LIVE",
-        interval: "1m",
-        max: limit,
-      }),
-    );
+    const { message, retryAfter } = ROLE_LIMITS[role];
+    const client = roleClients[role];
 
     const arcjetRequest: ArcjetNodeRequest = {
       headers: req.headers,
@@ -87,6 +114,7 @@ const securityMiddleware = async (
       }
 
       if (decision.reason.isRateLimit()) {
+        res.setHeader("Retry-After", String(retryAfter));
         return res.status(429).json({
           error: "Too Many Requests",
           message: message,

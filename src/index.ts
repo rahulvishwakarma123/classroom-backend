@@ -1,8 +1,8 @@
 import AgentAPI from 'apminsight';
 AgentAPI.config();
 
+import "dotenv/config";
 import express from "express";
-import dotenv from "dotenv";
 import subjectsRouter from "./router/subjects.js";
 import usersRouter from "./router/users.js";
 import classesRouter from "./router/classes.js";
@@ -11,7 +11,6 @@ import statesRouter from "./router/states.js";
 import departmentsRouter from "./router/departments.js";
 import cors from "cors";
 import securityMiddleware from "./middleware/security.js";
-dotenv.config();
 import { toNodeHandler } from "better-auth/node";
 import { auth } from "./lib/auth.js";
 
